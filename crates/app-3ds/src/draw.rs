@@ -358,17 +358,26 @@ pub fn set_corners(memory: String, low: bool) {
     let _ = CORNERS.set(Corners { version: format!("v{}", env!("CARGO_PKG_VERSION")), memory, low, shown_at });
 }
 
-/// Draws the corner labels on the top screen until they have faded out.
+/// A note that takes the version label's place and stays, such as a newer version to install.
+static UPDATE_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Sets or clears the note in the version label's corner.
+pub fn set_update_note(note: Option<String>) {
+    if let Ok(mut current) = UPDATE_NOTE.lock() {
+        *current = note;
+    }
+}
+
+/// Draws the corner labels on the top screen until they have faded out. An update note replaces
+/// the version and does not fade.
 pub fn corners() {
     let Some(corners) = CORNERS.get() else { return };
+    let note = UPDATE_NOTE.lock().ok().and_then(|note| note.clone());
     // SAFETY: Reads the system clock only.
     let age = unsafe { ctru_sys::osGetTime() }.saturating_sub(corners.shown_at);
-    if age >= CORNERS_SHOWN_MS + CORNERS_FADE_MS {
-        return;
-    }
     let fade = age.saturating_sub(CORNERS_SHOWN_MS) as f32 / CORNERS_FADE_MS as f32;
-    let opacity = 1.0 - fade;
-    let with_opacity = |color: u32| {
+    let opacity = (1.0 - fade).max(0.0);
+    let with_opacity = |color: u32, opacity: f32| {
         let alpha = ((color >> 24) as f32 * opacity) as u32;
         (color & 0x00FF_FFFF) | (alpha << 24)
     };
@@ -376,14 +385,25 @@ pub fn corners() {
     let height = line_height(SCALE);
     let y = 240.0 - height - 2.0;
     // A dark plate behind each label keeps it readable on top of the art.
-    let plate = |content: &str, left: f32| {
+    let plate = |content: &str, left: f32, opacity: f32| {
         let width = text_width(Font::Body, content, SCALE) + 8.0;
         let left = if left < 200.0 { left } else { left - width };
-        rounded_rect(left, y - 1.0, width, height + 2.0, 4.0, with_opacity(rgba(0x0C, 0x12, 0x22, 200)));
+        rounded_rect(left, y - 1.0, width, height + 2.0, 4.0, with_opacity(rgba(0x0C, 0x12, 0x22, 200), opacity));
         left + 4.0
     };
-    let x = plate(&corners.version, 2.0);
-    text(&corners.version, x, y, SCALE, with_opacity(WHITE), LEFT);
-    let x = plate(&corners.memory, 398.0);
-    text(&corners.memory, x, y, SCALE, with_opacity(if corners.low { RED } else { WHITE }), LEFT);
+    match &note {
+        Some(note) => {
+            let x = plate(note, 2.0, 1.0);
+            text(note, x, y, SCALE, rgba(0xFF, 0xE0, 0x70, 0xFF), LEFT);
+        }
+        None if opacity > 0.0 => {
+            let x = plate(&corners.version, 2.0, opacity);
+            text(&corners.version, x, y, SCALE, with_opacity(WHITE, opacity), LEFT);
+        }
+        None => {}
+    }
+    if opacity > 0.0 {
+        let x = plate(&corners.memory, 398.0, opacity);
+        text(&corners.memory, x, y, SCALE, with_opacity(if corners.low { RED } else { WHITE }, opacity), LEFT);
+    }
 }

@@ -196,7 +196,21 @@ fn build_plugin(out: &Path, plugin: &Plugin) -> PathBuf {
     path
 }
 
+/// Links libcurl and mbedtls from devkitPro's portlibs, for the update check.
+fn link_curl() {
+    let devkitpro = env::var("DEVKITPRO").unwrap_or_else(|_| "/opt/devkitpro".to_owned());
+    let lib = format!("{devkitpro}/portlibs/3ds/lib");
+    if !Path::new(&lib).join("libcurl.a").exists() {
+        panic!("{lib}/libcurl.a is missing. Install it with: sudo dkp-pacman -S 3ds-curl 3ds-mbedtls 3ds-zlib");
+    }
+    println!("cargo:rustc-link-search=native={lib}");
+    for name in ["curl", "mbedtls", "mbedx509", "mbedcrypto", "z"] {
+        println!("cargo:rustc-link-lib=static={name}");
+    }
+}
+
 fn main() {
+    link_curl();
     let out = env::var("OUT_DIR").unwrap();
     let folder = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("sounds");
     println!("cargo:rerun-if-changed={}", folder.display());

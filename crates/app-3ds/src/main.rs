@@ -7,14 +7,17 @@
 #![feature(allocator_api)]
 
 mod art;
+mod curl;
 mod draw;
 mod icons;
 mod job;
 mod memory;
 mod menu_screen;
 mod model_view;
+mod network;
 mod progress;
 mod share;
+mod update;
 mod voice;
 
 use std::fs;
@@ -26,6 +29,8 @@ use ui_core::menu::{Action, Buttons, Input, Menu, ModKind, Page};
 use ui_core::presets::{self, Preset};
 
 const MB: f32 = 1024.0 * 1024.0;
+/// The menu frame when the update check starts: about a second after the menus show.
+const UPDATE_CHECK_FRAME: u32 = 60;
 const WORKER_STACK: usize = 2 * 1024 * 1024;
 /// Memory left outside the pool for small objects and thread stacks.
 const OLD_3DS_RESERVE_MB: usize = 18;
@@ -378,6 +383,9 @@ fn main() {
     let mut loads_every_time = menu.qol[3];
     menu.apworld_status = apworld_status(share::apworld_version());
     menu.app_version = env!("CARGO_PKG_VERSION").to_owned();
+    update::clean_up();
+    // Shows when an update installs, to read the new apworld's version once.
+    let mut update_installed = false;
     if let Ok(text) = fs::read_to_string(AP_OPTIONS) {
         menu.set_ap_options(ui_core::ap_yaml::ApOptions::load(&text));
     }
@@ -447,7 +455,8 @@ fn main() {
         }
         hid.scan_input();
 
-        let busy = working.is_some() && !progress::finished();
+        // An update stalls the same way if the console sleeps.
+        let busy = (working.is_some() && !progress::finished()) || update::installing();
         if !busy != sleep_allowed {
             sleep_allowed = !busy;
             // SAFETY: Only sets a flag in libctru's APT state.
@@ -531,8 +540,23 @@ fn main() {
             }
             None => read_input(&hid),
         };
-        let action = if autostart { Action::Generate } else { menu.update(input) };
+        // The update check starts once the menus are up, so it never delays them.
+        if frames == UPDATE_CHECK_FRAME && !autostart && sound_test.is_none() {
+            update::start_check();
+        }
+        menu.update = update::row();
+        draw::set_update_note(update::corner_note());
+        if !update_installed && update::installed() {
+            update_installed = true;
+            menu.apworld_status = apworld_status(share::apworld_version());
+        }
+        let mut action = if autostart { Action::Generate } else { menu.update(input) };
         autostart = false;
+        // Closing the app or starting the game would cut an update off halfway.
+        if update::installing() && matches!(action, Action::Exit | Action::CopyGameFiles | Action::PlayQol | Action::Generate | Action::PatchArchipelago(_)) {
+            menu.show_message("Update in Progress", "Wait for the update to finish first. App Settings shows how far it is.");
+            action = Action::None;
+        }
         if let Some(sound) = menu.take_sound() {
             // The voice sample is the sound for pressing Y.
             if action != Action::PlayVoice {
@@ -563,6 +587,8 @@ fn main() {
         match action {
             Action::None => {}
             Action::Exit => break 'app,
+            Action::CheckForUpdate => update::start_check(),
+            Action::InstallUpdate => update::start_install(),
             Action::CopyGameFiles => match copy_from.ok_or_else(|| "The game wasn't found.".to_owned()).and_then(job::start_copy) {
                 // The app closes, the system starts the game, and the plugin comes back here.
                 Ok(details) => {

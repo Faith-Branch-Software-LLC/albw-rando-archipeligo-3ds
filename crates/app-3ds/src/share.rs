@@ -8,10 +8,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 
-use ctru::services::soc::Soc;
 use ui_core::net;
 
 use crate::job;
+use crate::network::Network;
 
 /// The apworld the page offers, kept beside the app's other files.
 pub const APWORLD: &str = "sdmc:/3ds/albw-rando/apworld/albw_3ds.apworld";
@@ -100,7 +100,7 @@ pub struct Share {
     ip: Ipv4Addr,
     frames: u32,
     last_status: String,
-    _soc: Soc,
+    _network: Network,
 }
 
 /// The version of the apworld on the SD card, or None when it is missing.
@@ -139,8 +139,8 @@ pub fn release_link() -> String {
 impl Share {
     /// Starts sharing. Fails with a message the menu can show.
     pub fn start() -> Result<Self, String> {
-        let soc = Soc::new().map_err(|err| format!("The network could not start: {err}"))?;
-        let ip = soc.host_address();
+        let network = Network::start()?;
+        let ip = network.host_address();
         if ip.is_unspecified() {
             return Err("The 3DS is not on Wi-Fi. Turn on wireless and connect to your network, then try again.".to_owned());
         }
@@ -157,7 +157,7 @@ impl Share {
             .map_err(|err| job::log(&format!("mDNS could not start: {err}")))
             .ok();
         job::log(&format!("Sharing at {ip}, mDNS {}", if mdns.is_some() { "on" } else { "off" }));
-        Ok(Self { listener, mdns, connections: Vec::new(), ip, frames: 0, last_status: String::new(), _soc: soc })
+        Ok(Self { listener, mdns, connections: Vec::new(), ip, frames: 0, last_status: String::new(), _network: network })
     }
 
     /// The lines for the sharing page.

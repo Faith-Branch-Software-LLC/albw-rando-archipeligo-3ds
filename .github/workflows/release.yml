@@ -2,6 +2,8 @@
 # and the FBI QR code. tools/release-3ds.sh pushes the version tag, waits for this workflow,
 # downloads what it built, builds the macOS modules, the apworld and the 3DS app on the Mac, and
 # makes the release. macOS runners are left out, as they are scarce and being retired.
+# When nothing in the apworld changed since the latest release, the modules are not built, and
+# tools/release-3ds.sh takes that release's apworld instead.
 name: Release
 
 on:
@@ -10,8 +12,28 @@ on:
   workflow_dispatch:
 
 jobs:
+  apworld-changed:
+    name: Did the apworld change
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          result=$(sh tools/apworld-changed.sh "$previous")
+          echo "Compared with release ${previous:-(none)}: $result"
+          echo "changed=$([ "$result" = changed ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   randomizer-module:
     name: Randomizer module (${{ matrix.tag }})
+    needs: apworld-changed
+    if: needs.apworld-changed.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:

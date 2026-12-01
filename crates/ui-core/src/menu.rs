@@ -228,6 +228,34 @@ pub enum Action {
     UseSeed(Option<String>),
     /// Save who switches seeds: true for ModMoon, false for this app.
     SetSeedSwitcher(bool),
+    /// Check GitHub for a newer version of the app again.
+    CheckForUpdate,
+    /// Download and install the newer version the update check found.
+    InstallUpdate,
+}
+
+/// What pressing A on the App Update row does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStep {
+    /// Nothing: a check or an install is running.
+    #[default]
+    Wait,
+    /// Check GitHub again.
+    Check,
+    /// Install the newer version.
+    Install,
+}
+
+/// The App Update row on the App Settings page. The app fills it from its update check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateRow {
+    /// The row's value, such as "Up to date" or "v0.4.1 ready".
+    pub value: String,
+    /// What the top screen says about it.
+    pub help: String,
+    pub step: UpdateStep,
+    /// True when a newer version is there to install, so the home page can point to it.
+    pub available: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,6 +421,8 @@ enum Target {
     Seed(Option<usize>),
     /// Picks who switches seeds: true for ModMoon.
     SeedSwitcher(bool),
+    /// The App Update row.
+    Update,
     CopyGameFiles,
     /// A spoiler entry, or a row that does nothing.
     Nothing,
@@ -521,6 +551,8 @@ pub struct Menu {
     pub apworld_status: String,
     /// The app's version, shown on the About page.
     pub app_version: String,
+    /// The App Update row, which the app keeps current while it checks and installs.
+    pub update: UpdateRow,
     /// Lines the sharing page shows: the address, then what has happened.
     share_status: Vec<String>,
     /// How far a file sent to the sharing page has arrived.
@@ -614,6 +646,7 @@ impl Menu {
             ap_changed: false,
             apworld_status: String::new(),
             app_version: String::new(),
+            update: UpdateRow::default(),
             share_status: Vec::new(),
             share_progress: None,
             message: (String::new(), Vec::new()),
@@ -999,7 +1032,12 @@ impl Menu {
                     "A speedrun timer, and a logic map of your seed on ZL or ZR. These work when you start the game from this app.",
                     Target::Open(Page::Qol),
                 ),
-                row("App Settings", None, "Settings for the app itself.", Target::Open(Page::AppSettings)),
+                row(
+                    "App Settings",
+                    self.update.available.then(|| "Update".to_owned()),
+                    if self.update.available { "A new version of the app is ready to install here." } else { "Settings for the app itself." },
+                    Target::Open(Page::AppSettings),
+                ),
                 row("About and Credits", None, "Who made this possible.", Target::Open(Page::About)),
                 row("Exit", None, "Close the app.", Target::Exit),
                 ]);
@@ -1131,7 +1169,8 @@ impl Menu {
                         Target::SeedSwitcher(true),
                     ),
                 };
-                vec![row("Switch Seeds With", Some(value.to_owned()), help, target)]
+                let update_value = (!self.update.value.is_empty()).then(|| self.update.value.clone());
+                vec![row("App Update", update_value, &self.update.help, Target::Update), row("Switch Seeds With", Some(value.to_owned()), help, target)]
             }
             Page::Qol => {
                 let button_help = "What the button does in the game. On an Old 3DS, hold SELECT and press L for ZL or R for ZR. Logic Map opens a map of the seed's checks: green ones are in logic, red ones need more items, grey ones are done. Press again for the other world, then again to close it. The game keeps running while it is open. Timer pauses or starts the timer, and holding it for two seconds resets it.";
@@ -1307,6 +1346,11 @@ impl Menu {
                 Action::None
             }
             Target::Nothing => Action::None,
+            Target::Update => match self.update.step {
+                UpdateStep::Wait => Action::None,
+                UpdateStep::Check => Action::CheckForUpdate,
+                UpdateStep::Install => Action::InstallUpdate,
+            },
             Target::ListSeeds => Action::ListSeeds,
             Target::SeedSwitcher(use_modmoon) => {
                 if self.page() == Page::AskSeedSwitcher {
@@ -2310,11 +2354,12 @@ mod tests {
         assert!(!menu.use_modmoon);
 
         menu.open(Page::AppSettings);
-        assert_eq!(menu.view().rows[0].value.as_deref(), Some("This App"));
+        menu.place_mut().focus = 1;
+        assert_eq!(menu.view().rows[1].value.as_deref(), Some("This App"));
         assert_eq!(press(&mut menu, |b| b.a = true), Action::SetSeedSwitcher(true));
         release(&mut menu);
         assert_eq!(menu.page(), Page::AppSettings);
-        assert_eq!(menu.view().rows[0].value.as_deref(), Some("ModMoon"));
+        assert_eq!(menu.view().rows[1].value.as_deref(), Some("ModMoon"));
     }
 
     #[test]
@@ -2508,5 +2553,23 @@ mod tests {
         let lines = wrap("one two three four five six", 9);
         assert!(lines.iter().all(|line| line.len() <= 9));
         assert_eq!(lines.join(" "), "one two three four five six");
+    }
+
+    #[test]
+    fn update_row_does_what_its_step_says() {
+        let mut menu = menu();
+        menu.open(Page::AppSettings);
+        assert_eq!(menu.view().rows[0].label, "App Update");
+        assert_eq!(press(&mut menu, |b| b.a = true), Action::None);
+        release(&mut menu);
+        menu.update = UpdateRow { value: "v9.0.0 ready".into(), help: "Press A.".into(), step: UpdateStep::Install, available: true };
+        assert_eq!(press(&mut menu, |b| b.a = true), Action::InstallUpdate);
+        release(&mut menu);
+        menu.update.step = UpdateStep::Check;
+        assert_eq!(press(&mut menu, |b| b.a = true), Action::CheckForUpdate);
+        release(&mut menu);
+        menu.back();
+        let settings = menu.rows().iter().find(|row| row.target == Target::Open(Page::AppSettings)).unwrap().clone();
+        assert_eq!(settings.value.as_deref(), Some("Update"));
     }
 }

@@ -10,6 +10,9 @@
 #    - waits for that workflow, running failed jobs again up to twice;
 #    - packs the apworld with every module, makes the SD card zip, and publishes the release.
 #
+# When nothing in the apworld changed since the latest release (see tools/apworld-changed.sh), no
+# module is built anywhere, and the apworld is copied from that release.
+#
 # The menu sounds (friedspin's Cozy UI SFX) may ship inside the app but not as loose files, so they
 # stay out of git and the app is built here, not on GitHub.
 #
@@ -68,12 +71,22 @@ OUT=target/release-3ds
 rm -rf "$OUT"
 mkdir -p "$OUT/modules"
 
-# The macOS modules. Python's stable ABI needs no Python to build against.
-echo "Building the macOS modules."
-PYO3_NO_PYTHON=1 APWORLD_TAG=darwin-x86_64 APWORLD_TARGET=x86_64-apple-darwin sh apworld/build.sh python3
-cp -R target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/darwin-x86_64 "$OUT/modules/"
-PYO3_NO_PYTHON=1 APWORLD_TAG=darwin-arm64 APWORLD_TARGET=aarch64-apple-darwin sh apworld/build.sh python3
-cp -R target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/darwin-arm64 "$OUT/modules/"
+# The latest release, which the Release workflow also compares with. Its tag is fetched in case
+# this clone doesn't have it.
+PREVIOUS=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+[ -z "$PREVIOUS" ] || git fetch -q origin "refs/tags/$PREVIOUS:refs/tags/$PREVIOUS" 2>/dev/null || true
+APWORLD=$(sh tools/apworld-changed.sh "$PREVIOUS")
+if [ "$APWORLD" = same ]; then
+  echo "The apworld is the same as in $PREVIOUS, so it is copied from there."
+  gh release download "$PREVIOUS" -p albw_3ds.apworld -p apworld-version.txt -D "$OUT"
+else
+  # The macOS modules. Python's stable ABI needs no Python to build against.
+  echo "The apworld changed since ${PREVIOUS:-the last release}. Building the macOS modules."
+  PYO3_NO_PYTHON=1 APWORLD_TAG=darwin-x86_64 APWORLD_TARGET=x86_64-apple-darwin sh apworld/build.sh python3
+  cp -R target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/darwin-x86_64 "$OUT/modules/"
+  PYO3_NO_PYTHON=1 APWORLD_TAG=darwin-arm64 APWORLD_TARGET=aarch64-apple-darwin sh apworld/build.sh python3
+  cp -R target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/darwin-arm64 "$OUT/modules/"
+fi
 
 # Tagged builds link the albw.local page to this release's apworld.
 echo "Building the 3DS app and CIA."
@@ -103,21 +116,23 @@ for try in 1 2 3; do
   sleep 20
 done
 gh run download "$RUN" -D "$OUT/ci"
-for folder in "$OUT"/ci/module-*; do
-  cp -R "$folder" "$OUT/modules/${folder##*/module-}"
-done
 cp "$OUT/ci/qr-code/albw-rando-qr.png" "$OUT/"
 
 # The apworld with every system's module.
-APWORLD_PACK_ONLY=1 APWORLD_PREBUILT="$OUT/modules" sh apworld/build.sh python3
-for system in linux-x86_64 linux-aarch64 darwin-x86_64 darwin-arm64 win32-amd64 win32-arm64; do
-  if [ ! -d "target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/$system" ]; then
-    echo "The apworld has no module for $system." >&2
-    exit 1
-  fi
-done
-cp target/apworld/albw_3ds.apworld "$OUT/"
-cp target/apworld/version.txt "$OUT/apworld-version.txt"
+if [ "$APWORLD" = changed ]; then
+  for folder in "$OUT"/ci/module-*; do
+    [ -d "$folder" ] && cp -R "$folder" "$OUT/modules/${folder##*/module-}"
+  done
+  APWORLD_PACK_ONLY=1 APWORLD_PREBUILT="$OUT/modules" sh apworld/build.sh python3
+  for system in linux-x86_64 linux-aarch64 darwin-x86_64 darwin-arm64 win32-amd64 win32-arm64; do
+    if [ ! -d "target/apworld/stage/albw_3ds/albw3dsrandomizer/lib/$system" ]; then
+      echo "The apworld has no module for $system." >&2
+      exit 1
+    fi
+  done
+  cp target/apworld/albw_3ds.apworld "$OUT/"
+  cp target/apworld/version.txt "$OUT/apworld-version.txt"
+fi
 
 cp target/armv6k-nintendo-3ds/release/albw-rando.3dsx target/cia/albw-rando.cia "$OUT/"
 mkdir -p "$OUT/sd/3ds/albw-rando/apworld" "$OUT/sd/3ds/albw-rando/ap"

@@ -52,17 +52,12 @@ void map_set_button(const char *name)
     mapButton = name;
 }
 
-// The game's own map of each world, made by the app from the player's game files.
-// The large ones are for the zoomed-in view.
-static const struct
-{
-    const char *path;
-    int size;
-} PICTURES[2][2] = {
-    {{"sdmc:/3ds/albw-rando/qol/map2-hyrule.bin", 232}, {"sdmc:/3ds/albw-rando/qol/map2-hyrule-large.bin", 464}},
-    {{"sdmc:/3ds/albw-rando/qol/map2-lorule.bin", 232}, {"sdmc:/3ds/albw-rando/qol/map2-lorule-large.bin", 464}},
-};
-static u8 *pictures[2][2];
+// The game's own map of each world, made by the app from the player's game files, at twice the
+// size of the whole map on screen. The game's small map picture has the map in a smaller square
+// inside it, so the large one serves both views.
+#define PICTURE_SIZE 464
+static const char *const PICTURES[2] = {"sdmc:/3ds/albw-rando/qol/map2-hyrule-large.bin", "sdmc:/3ds/albw-rando/qol/map2-lorule-large.bin"};
+static u8 *pictures[2];
 
 // Dungeons on each map, at their icon on the game's map, in map units.
 static const struct
@@ -207,16 +202,14 @@ void map_load(void)
     if (loaded)
         loadMoved();
     for (int world = 0; world < 2; world++)
-        for (int large = 0; large < 2; large++)
+    {
+        u32 pictureSize;
+        if (readFile(PICTURES[world], &pictures[world], &pictureSize) && pictureSize != PICTURE_SIZE * PICTURE_SIZE * 2)
         {
-            u32 pictureSize;
-            int size = PICTURES[world][large].size;
-            if (readFile(PICTURES[world][large].path, &pictures[world][large], &pictureSize) && pictureSize != (u32)(size * size * 2))
-            {
-                free(pictures[world][large]);
-                pictures[world][large] = NULL;
-            }
+            free(pictures[world]);
+            pictures[world] = NULL;
         }
+    }
     overlay_log("map: %lu checks, %lu cracks", map.checkCount, map.crackCount);
 }
 
@@ -241,7 +234,10 @@ static bool readChecks(void)
         }
     }
 #define FLAG_SET(bytes, flag) ((flag) / 8 < sizeof(bytes) && ((bytes)[(flag) / 8] & (1 << ((flag) & 7))))
+    // Seeds may open the cracks without the flag, and a crack the player went through is open.
     cracksOpen = FLAG_SET(events, CRACKS_OPEN_FLAG);
+    for (u32 i = 0; i < map.crackCount && !cracksOpen; i++)
+        cracksOpen = usedCracks[i];
     for (u32 i = 0; i < map.checkCount; i++)
     {
         MapCheck check = checkOf(i);
@@ -379,6 +375,7 @@ static void stageChanged(u8 course, u32 stage)
             continue;
         usedCracks[i] = 1;
         changed = true;
+        overlay_log("map: crack %lu used, %u %u to %u %u", i, crack.from.course, crack.from.stage, crack.to.course, crack.to.stage);
         // The way back is known too.
         for (u32 j = 0; j < map.crackCount; j++)
         {
@@ -406,6 +403,9 @@ static void stageChanged(u8 course, u32 stage)
 
 // The view: 1 shows the whole world, 2 a quarter of it from viewX, viewY (map units).
 static int zoom = 1, viewX, viewY;
+// While following, the map shows the player's world, and zoomed in, keeps their area in the
+// middle. Moving the view or switching worlds by hand stops it; zooming in starts it again.
+static bool follow = true;
 
 static int screenX(int x) { return MAP_LEFT + (x - viewX) * MAP_SIZE * zoom / 256; }
 static int screenY(int y) { return MAP_TOP + (y - viewY) * MAP_SIZE * zoom / 256; }
@@ -417,6 +417,112 @@ static void centerView(int x, int y)
     viewY = y - span / 2;
     viewX = viewX < 0 ? 0 : viewX > 256 - span ? 256 - span : viewX;
     viewY = viewY < 0 ? 0 : viewY > 256 - span ? 256 - span : viewY;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where the player is: the field area they are in, or for indoor places the area outside.
+
+// The field's areas on the game's 8 by 8 grid of 32-unit squares, by stage as the region files
+// number them (the game counts from 0). Lorule has no stage 38; its square is stage 33's.
+static const u8 FIELD_GRID[8][8] = {
+    {1, 1, 2, 3, 3, 4, 4, 5},         {1, 1, 6, 3, 3, 4, 4, 7},         {8, 9, 10, 11, 12, 13, 14, 15},
+    {16, 16, 17, 18, 18, 19, 20, 20}, {16, 16, 21, 18, 18, 22, 20, 20}, {23, 24, 25, 26, 27, 28, 29, 30},
+    {31, 31, 32, 33, 34, 35, 35, 36}, {31, 31, 37, 38, 39, 35, 35, 40},
+};
+
+static int fieldStage(int world, int column, int row)
+{
+    int stage = FIELD_GRID[row][column];
+    return world == 1 && stage == 38 ? 33 : stage;
+}
+
+// The field's world units (-128 to 128 across) on the map picture, whose frame takes the edges.
+// Fitted to the spots placed by hand on the picture.
+static int unitsToMapX(float x) { return (int)(4.42f + 0.9528f * (x + 128)); }
+static int unitsToMapY(float y) { return (int)(6.73f + 0.9405f * (y + 128)); }
+static int mapToColumn(int x) { int c = (int)(((x - 4.42f) / 0.9528f) / 32); return c < 0 ? 0 : c > 7 ? 7 : c; }
+static int mapToRow(int y) { int r = (int)(((y - 6.73f) / 0.9405f) / 32); return r < 0 ? 0 : r > 7 ? 7 : r; }
+
+static bool areaKnown;
+static int areaWorld, areaBox[4]; // left, top, right, bottom in map units
+static u8 areaCourse = 0xFF;
+static u32 areaStage;
+
+// The box of the field area holding the given square.
+static void boxOfStage(int world, int stage)
+{
+    int left = 8, top = 8, right = -1, bottom = -1;
+    for (int row = 0; row < 8; row++)
+        for (int column = 0; column < 8; column++)
+            if (fieldStage(world, column, row) == stage)
+            {
+                left = column < left ? column : left;
+                right = column > right ? column : right;
+                top = row < top ? row : top;
+                bottom = row > bottom ? row : bottom;
+            }
+    areaKnown = right >= 0;
+    areaWorld = world;
+    areaBox[0] = unitsToMapX(left * 32 - 128);
+    areaBox[1] = unitsToMapY(top * 32 - 128);
+    areaBox[2] = unitsToMapX(right * 32 - 96);
+    areaBox[3] = unitsToMapY(bottom * 32 - 96);
+}
+
+// Works out the area for a course and stage as the game numbers them. Field stages are on the
+// grid; other places use the spots of their checks, which sit in the field area outside. A place
+// without checks, such as most houses, keeps the area the player came from.
+static void findArea(u8 course, u32 stage)
+{
+    if (course <= 1)
+    {
+        boxOfStage(course, stage + 1);
+        return;
+    }
+    int count[2] = {0, 0}, sumX[2] = {0, 0}, sumY[2] = {0, 0};
+    for (u32 i = 0; i < map.checkCount; i++)
+    {
+        MapCheck check = checkOf(i);
+        if (check.course != course || check.map > 1 || check.stage != stage + 1)
+            continue;
+        count[check.map]++;
+        sumX[check.map] += check.x;
+        sumY[check.map] += check.y;
+    }
+    int world = count[1] > count[0];
+    if (!count[world])
+        return;
+    int x = sumX[world] / count[world], y = sumY[world] / count[world];
+    boxOfStage(world, fieldStage(world, mapToColumn(x), mapToRow(y)));
+}
+
+// Brings the view to the player's area. True when the view changed.
+static bool followPlayer(void)
+{
+    if (!follow || !areaKnown)
+        return false;
+    int oldWorld = shownWorld, oldX = viewX, oldY = viewY;
+    shownWorld = areaWorld;
+    if (zoom > 1)
+        centerView((areaBox[0] + areaBox[2]) / 2, (areaBox[1] + areaBox[3]) / 2);
+    return shownWorld != oldWorld || viewX != oldX || viewY != oldY;
+}
+
+// Notes the area the player is in after a stage change.
+static void watchArea(void)
+{
+    u32 game = readWord(GAME_LOCATION);
+    u32 player = readWord(0x70fb60);
+    if (!readable(game + 0x18, 8) || !player || !readWord(player + 0x10))
+        return;
+    u8 course = *(vu8 *)(game + 0x18);
+    u32 stage = *(vu32 *)(game + 0x1c);
+    if (course == areaCourse && stage == areaStage)
+        return;
+    areaCourse = course;
+    areaStage = stage;
+    findArea(course, stage);
+    refreshedAt = 0;
 }
 
 #define ZOOM_TOP 176
@@ -528,31 +634,49 @@ static void compose(void)
     const Canvas *c = &imageCanvas;
     canvas_fill(c, 0, 0, 320, 240, 0x0C1420);
     canvas_fill(c, MAP_LEFT - 1, MAP_TOP - 1, MAP_SIZE + 2, MAP_SIZE + 2, 0x24344A);
-    int large = zoom > 1 && pictures[shownWorld][1];
-    if (pictures[shownWorld][large])
+    if (pictures[shownWorld])
     {
-        const u8 *picture = pictures[shownWorld][large];
-        int size = PICTURES[shownWorld][large].size, scale = 256 * MAP_SIZE * zoom;
+        const u16 *picture = (const u16 *)pictures[shownWorld];
+        const int size = PICTURE_SIZE, scale = 256 * MAP_SIZE * zoom;
         for (int y = 0; y < MAP_SIZE; y++)
         {
             int py = (viewY * size * MAP_SIZE * zoom + y * size * 256) / scale;
             for (int x = 0; x < MAP_SIZE; x++)
             {
                 int px = (viewX * size * MAP_SIZE * zoom + x * size * 256) / scale;
-                const u8 *pixel = picture + (py * size + px) * 2;
-                image[(MAP_LEFT + x) * 240 + 239 - (MAP_TOP + y)] = pixel[0] | pixel[1] << 8;
+                const u16 *pixel = picture + py * size + px;
+                u16 color = pixel[0];
+                if (zoom == 1 && px + 1 < size && py + 1 < size)
+                {
+                    // The whole map shows the picture at half size, each pixel the mean of four.
+                    u32 a = pixel[0], b = pixel[1], c = pixel[size], d = pixel[size + 1];
+                    u32 red = ((a >> 11) + (b >> 11) + (c >> 11) + (d >> 11)) / 4;
+                    u32 green = (((a >> 5) & 63) + ((b >> 5) & 63) + ((c >> 5) & 63) + ((d >> 5) & 63)) / 4;
+                    u32 blue = ((a & 31) + (b & 31) + (c & 31) + (d & 31)) / 4;
+                    color = red << 11 | green << 5 | blue;
+                }
+                image[(MAP_LEFT + x) * 240 + 239 - (MAP_TOP + y)] = color;
             }
         }
     }
     else
     {
         canvas_fill(c, MAP_LEFT, MAP_TOP, MAP_SIZE, MAP_SIZE, shownWorld ? 0x1A1424 : 0x14201A);
-        // The game's map is a grid of 32-unit areas.
+        // The game's map is a grid of 32-unit squares.
         for (int i = 1; i < 8; i++)
         {
-            canvas_fill(c, screenX(i * 32), MAP_TOP, 1, MAP_SIZE, shownWorld ? 0x261E34 : 0x1E2E26);
-            canvas_fill(c, MAP_LEFT, screenY(i * 32), MAP_SIZE, 1, shownWorld ? 0x261E34 : 0x1E2E26);
+            canvas_fill(c, screenX(unitsToMapX(i * 32 - 128)), MAP_TOP, 1, MAP_SIZE, shownWorld ? 0x261E34 : 0x1E2E26);
+            canvas_fill(c, MAP_LEFT, screenY(unitsToMapY(i * 32 - 128)), MAP_SIZE, 1, shownWorld ? 0x261E34 : 0x1E2E26);
         }
+    }
+    // The area the player is in gets a faint frame.
+    if (areaKnown && areaWorld == shownWorld)
+    {
+        int left = screenX(areaBox[0]), top = screenY(areaBox[1]), right = screenX(areaBox[2]), bottom = screenY(areaBox[3]);
+        canvas_box(c, left, top, right - left, 2, 0, 0xFFF4C0, 150);
+        canvas_box(c, left, bottom - 2, right - left, 2, 0, 0xFFF4C0, 150);
+        canvas_box(c, left, top + 2, 2, bottom - top - 4, 0, 0xFFF4C0, 150);
+        canvas_box(c, right - 2, top + 2, 2, bottom - top - 4, 0, 0xFFF4C0, 150);
     }
     for (unsigned i = 0; i < sizeof(LABELS) / sizeof(LABELS[0]); i++)
         if (LABELS[i].map == shownWorld)
@@ -627,13 +751,13 @@ static void compose(void)
             }
         }
         // Cracks: a purple mark, and once used, a line to where it leads. They stay hidden until
-        // the cracks open, except Hyrule Castle's, which is open from the start.
+        // the cracks open, except Hyrule Castle's, which is open from the start, and ones used.
         for (u32 i = 0; i < map.crackCount; i++)
         {
             MapCrack crack = map_crack(&map, i);
             if (crack.from.map != shownWorld)
                 continue;
-            if (!cracksOpen && crack.from.course != COURSE_CASTLE && crack.to.course != COURSE_CASTLE)
+            if (!cracksOpen && !usedCracks[i] && crack.from.course != COURSE_CASTLE && crack.to.course != COURSE_CASTLE)
                 continue;
             int x = screenX(crack.from.x), y = screenY(crack.from.y);
             if (usedCracks[i])
@@ -740,11 +864,16 @@ void map_refresh(void)
 
 void map_open(void)
 {
-    selected = false;
-    picked = -1;
-    zoom = 1;
-    centerView(128, 128);
-    shownWorld = currentWorld();
+    // The map opens as it was left. The first time, it shows the world the player is in.
+    static bool openedBefore;
+    if (!openedBefore)
+    {
+        openedBefore = true;
+        zoom = 1;
+        centerView(128, 128);
+        shownWorld = currentWorld();
+    }
+    followPlayer();
     map_refresh();
     refreshedAt = svcGetSystemTick();
 }
@@ -753,10 +882,14 @@ void map_touch(int x, int y)
 {
     if (x >= PANEL_LEFT - 2 && y >= ZOOM_TOP && y < ZOOM_TOP + ZOOM_HEIGHT)
     {
-        // Zooming in centers on the listed place, or else the middle of the view.
+        // Zooming in goes to the player's area and follows it. Without one, it centers on the
+        // listed place, or else the middle of the view.
         int cx = selected ? selectedX : viewX + 128 / zoom, cy = selected ? selectedY : viewY + 128 / zoom;
         zoom = zoom > 1 ? 1 : 2;
         centerView(cx, cy);
+        if (zoom > 1)
+            follow = true;
+        followPlayer();
         compose();
         return;
     }
@@ -809,7 +942,10 @@ void map_touch(int x, int y)
     selected = found;
     // Zoomed in, a tap away from the markers moves the view there.
     if (!found && zoom > 1 && x >= MAP_LEFT && x < MAP_LEFT + MAP_SIZE && y >= MAP_TOP && y < MAP_TOP + MAP_SIZE)
+    {
+        follow = false;
         centerView(viewX + (x - MAP_LEFT) * 256 / (MAP_SIZE * zoom), viewY + (y - MAP_TOP) * 256 / (MAP_SIZE * zoom));
+    }
     compose();
 }
 
@@ -827,6 +963,7 @@ void map_pan(int x, int y, u64 now)
     if (zoom == 1 || (x == 0 && y == 0) || now - movedAt < 268111ULL * 50)
         return;
     movedAt = now;
+    follow = false;
     // Down on the map is a larger y.
     int span = 256 / zoom;
     centerView(viewX + span / 2 + x * step, viewY + span / 2 + y * step);
@@ -838,6 +975,7 @@ void map_switch_world(void)
     // A picked check stays picked, so it can move to the other world.
     selected = false;
     shownWorld = !shownWorld;
+    follow = false;
     compose();
 }
 
@@ -846,10 +984,12 @@ void map_tick(u64 now, bool open)
     if (!loaded)
         return;
     watchCracks();
-    // While open, the map follows the game about once a second.
+    watchArea();
+    // While open, the map follows the game about once a second, and the player at once.
     if (open && now - refreshedAt > 268111ULL * 1000)
     {
         refreshedAt = now;
+        followPlayer();
         map_refresh();
     }
 }
