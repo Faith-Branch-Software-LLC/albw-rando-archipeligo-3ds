@@ -513,28 +513,115 @@ static bool followPlayer(void)
     return shownWorld != oldWorld || viewX != oldX || viewY != oldY;
 }
 
-// Going into a dungeon while the map follows the player lists its checks. Leaving it closes a list
-// that opened that way. Dungeon checks carry a tag such as "[EP] " and share one marker.
-static void listDungeon(u8 course)
+// True for a dungeon check: its name starts with a two-letter tag such as "[EP] ". Maiamai carry a
+// longer "[Mai]" tag and are not dungeon checks.
+static bool isDungeonCheck(MapCheck check)
 {
+    return check.kind == KIND_ITEM && check.map <= 1 && check.name[0] == '[' && check.name[3] == ']';
+}
+
+// The dungeon check that stands for the place the player is in, or -1 outside dungeons. Several
+// places share a course (Hyrule Castle and the blacksmith's house are both indoor places of
+// Hyrule), so the stage decides. A stage without checks, such as a dungeon floor with none, counts
+// as a dungeon only when its whole course is one.
+static int dungeonAt(u8 course, u32 stage)
+{
+    if (course <= 1)
+        return -1;
+    int inCourse = -1;
+    bool courseHasOthers = false;
+    bool stageHasChecks = false;
+    for (u32 i = 0; i < map.checkCount; i++)
+    {
+        MapCheck check = checkOf(i);
+        if (check.course != course || check.map > 1)
+            continue;
+        bool dungeon = isDungeonCheck(check);
+        if (check.stage == stage + 1)
+        {
+            if (dungeon)
+                return (int)i;
+            stageHasChecks = true;
+        }
+        if (dungeon && inCourse < 0)
+            inCourse = (int)i;
+        if (!dungeon && check.kind == KIND_ITEM)
+            courseHasOthers = true;
+    }
+    return stageHasChecks || courseHasOthers ? -1 : inCourse;
+}
+
+// The tag of the dungeon the player was last found in (0 outside dungeons), so moving between its
+// floors and parts changes nothing.
+static u16 dungeonShown;
+
+// Going into a dungeon while the map follows the player lists its checks. Leaving it closes a list
+// that opened that way. Dungeon checks share one marker.
+static void listDungeon(u8 course, u32 stage)
+{
+    int dungeon = dungeonAt(course, stage);
+    u16 tag = 0;
+    if (dungeon >= 0)
+    {
+        MapCheck check = checkOf((u32)dungeon);
+        tag = (u16)((u8)check.name[1] << 8 | (u8)check.name[2]);
+    }
+    if (tag == dungeonShown)
+        return;
+    dungeonShown = tag;
     if (autoListed)
     {
         selected = false;
         autoListed = false;
     }
-    if (!follow || course <= 1)
+    if (!follow || dungeon < 0)
         return;
-    for (u32 i = 0; i < map.checkCount; i++)
+    MapCheck check = checkOf((u32)dungeon);
+    selected = true;
+    autoListed = true;
+    selectedX = check.x;
+    selectedY = check.y;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bell's warp map (USA code addresses).
+//
+// Ringing the bell plays an animation whose "open map" event (message 0xA3 in the player's
+// handler at 0x38B670) sets a byte in the player's context object; the context's update
+// (0x290EB4) then starts Irene's warp event ("WarpEvent_Maple", states Wait, UI, SwingBell, Warp,
+// TakeOff, End, Miss), which shows the map. Setting the same byte opens the map without the
+// animation. The game's own check that no other event is running still applies.
+
+#define PLAYER_LOCATION 0x70fb60
+#define PLAYER_CONTEXT 0x2c       // the player's context object
+#define CONTEXT_WARP_EVENT 0x74   // Irene's warp event actor
+#define CONTEXT_OPEN_WARP_MAP 0xbe // the byte the "open map" event sets
+#define PLAYER_ITEMS 0x10         // the player's item levels: slot n at +0x434 + 4n
+#define BELL_LEVEL 0x470          // slot 15
+
+bool game_open_warp_map(void)
+{
+    u32 player = readWord(PLAYER_LOCATION);
+    u32 game = readWord(GAME_LOCATION);
+    if (!player || !readable(game + 0x18, 4))
+        return false;
+    u32 items = readWord(player + PLAYER_ITEMS);
+    u32 context = readWord(player + PLAYER_CONTEXT);
+    u8 course = *(vu8 *)(game + 0x18);
+    if (!items || !readable(items + BELL_LEVEL, 4) || !context || !readable(context + 0xbc, 4))
     {
-        MapCheck check = checkOf(i);
-        if (check.course != course || check.kind != KIND_ITEM || check.map > 1 || check.name[0] != '[' || check.name[3] != ']')
-            continue;
-        selected = true;
-        autoListed = true;
-        selectedX = check.x;
-        selectedY = check.y;
-        return;
+        overlay_log("bell: player data missing (items %08lx, context %08lx)", items, context);
+        return false;
     }
+    u32 bell = *(vu32 *)(items + BELL_LEVEL);
+    u32 event = readWord(context + CONTEXT_WARP_EVENT);
+    u32 flags = *(vu32 *)(context + 0xbc);
+    overlay_log("bell: course %u, bell level %lu, warp event %08lx, flags bc-bf %08lx", course, bell, event, flags);
+    // The bell works only outdoors in Hyrule and Lorule (courses 0 and 1).
+    if (!bell || !event || course > 1)
+        return false;
+    *(vu8 *)(context + CONTEXT_OPEN_WARP_MAP) = 1;
+    return true;
 }
 
 // Notes the area the player is in after a stage change.
@@ -548,12 +635,10 @@ static void watchArea(void)
     u32 stage = *(vu32 *)(game + 0x1c);
     if (course == areaCourse && stage == areaStage)
         return;
-    bool newCourse = course != areaCourse;
     areaCourse = course;
     areaStage = stage;
     findArea(course, stage);
-    if (newCourse)
-        listDungeon(course);
+    listDungeon(course, stage);
     refreshedAt = 0;
 }
 

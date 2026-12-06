@@ -9,6 +9,7 @@ enum
     ACTION_NONE = 0,
     ACTION_MAP = 1,   // open or close the logic map
     ACTION_TIMER = 2, // pause or start the timer; hold to reset it
+    ACTION_BELL = 3,  // open the bell's warp map, as ringing the bell does
 };
 
 typedef struct
@@ -55,6 +56,8 @@ void map_set_button(const char *name);
 void map_pan(int x, int y, u64 now);
 // False while a stage loads.
 bool map_player_present(void);
+// Opens the warp map the bell opens, if the player has the bell and is outdoors. True if asked.
+bool game_open_warp_map(void);
 // True while a save file is being played, not on the title screen.
 bool map_in_save(void);
 // Whether a save file is loaded, even while a stage loads.

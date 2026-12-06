@@ -244,20 +244,50 @@ fn download_file(asset: &Asset, target: &str, part: &'static str) -> Result<(), 
     fs::rename(&temporary, target).map_err(|err| format!("{target} could not be replaced: {err}"))
 }
 
+/// How much of the CIA goes to the AM service in each write. curl hands over pieces of any size,
+/// but the service fails with a "misaligned size" error (0xE0E083F2) when a write does not end on
+/// a block boundary, so the pieces are gathered into chunks of this size first. Only the last write
+/// is shorter. FBI writes in chunks of the same size.
+const CIA_CHUNK: usize = 128 * 1024;
+
 /// Streams a CIA into the AM service, which installs it as it arrives.
 struct CiaSink {
     handle: ctru_sys::Handle,
+    buffer: Vec<u8>,
+    written: u64,
     done: u64,
     total: u64,
 }
 
+impl CiaSink {
+    /// Sends the first `length` buffered bytes to the AM service.
+    fn send(&mut self, length: usize) -> Result<(), String> {
+        let mut written = 0;
+        // SAFETY: The handle is an open CIA install, and the buffer holds at least `length` bytes.
+        let result = unsafe { ctru_sys::FSFILE_Write(self.handle, &mut written, self.written, self.buffer.as_ptr().cast(), length as u32, 0) };
+        if result < 0 || written as usize != length {
+            log(&format!("CIA write of {length} bytes at {} failed: {result:#010X}", self.written));
+            return Err(format!("The system would not take the update (error {result:#010X})."));
+        }
+        self.written += length as u64;
+        self.buffer.drain(..length);
+        Ok(())
+    }
+
+    /// Sends whatever is still buffered once the download has ended.
+    fn flush(&mut self) -> Result<(), String> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        self.send(self.buffer.len())
+    }
+}
+
 impl Sink for CiaSink {
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut written = 0;
-        // SAFETY: The handle is an open CIA install, and `bytes` is valid for its length.
-        let result = unsafe { ctru_sys::FSFILE_Write(self.handle, &mut written, self.done, bytes.as_ptr().cast(), bytes.len() as u32, 0) };
-        if result < 0 || written as usize != bytes.len() {
-            return Err(format!("The system would not take the update (error {result:#010X})."));
+        self.buffer.extend_from_slice(bytes);
+        while self.buffer.len() >= CIA_CHUNK {
+            self.send(CIA_CHUNK)?;
         }
         self.done += bytes.len() as u64;
         progress("App", self.done, self.total);
@@ -279,8 +309,8 @@ fn install_cia(asset: &Asset) -> Result<(), String> {
             ctru_sys::amExit();
             return Err(format!("The install could not start (error {result:#010X})."));
         }
-        let mut sink = CiaSink { handle, done: 0, total: asset.size };
-        let outcome = curl::get(&asset.url, &mut sink);
+        let mut sink = CiaSink { handle, buffer: Vec::with_capacity(2 * CIA_CHUNK), written: 0, done: 0, total: asset.size };
+        let outcome = curl::get(&asset.url, &mut sink).and_then(|()| sink.flush());
         let outcome = match outcome {
             Ok(()) => {
                 let result = ctru_sys::AM_FinishCiaInstall(handle);

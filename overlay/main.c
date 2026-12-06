@@ -75,9 +75,9 @@ static bool timerRunning = true;
 
 static void settingsChosen(void)
 {
-    if (settings.zl > ACTION_TIMER)
+    if (settings.zl > ACTION_BELL)
         settings.zl = ACTION_NONE;
-    if (settings.zr > ACTION_TIMER)
+    if (settings.zr > ACTION_BELL)
         settings.zr = ACTION_NONE;
     // With a button for the timer, the player starts it. Without one, it runs from the start.
     timerRunning = settings.zl != ACTION_TIMER && settings.zr != ACTION_TIMER;
@@ -753,6 +753,10 @@ static void runAction(u32 action, bool pressed, bool held, u64 now)
                 mapOpen = false;
             mapHeldSince = 0;
         }
+        break;
+    case ACTION_BELL:
+        if (pressed)
+            game_open_warp_map();
         break;
     case ACTION_TIMER:
         if (!settings.timer)

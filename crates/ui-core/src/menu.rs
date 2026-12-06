@@ -342,7 +342,30 @@ pub enum Qol {
 
 const TIMER_CHOICES: [&str; 2] = ["Off", "On"];
 /// What ZL or ZR can do, in the order of the plugin's action numbers.
-pub const BUTTON_CHOICES: [&str; 3] = ["Nothing", "Logic Map", "Timer"];
+pub const BUTTON_CHOICES: [&str; 4] = ["Nothing", "Logic Map", "Timer", "Bell Warp"];
+
+/// What ZL and ZR are for, shown above the help for the chosen action.
+const QOL_BUTTON_HELP: &str = "What the button does in the game. On an Old 3DS, hold SELECT and press L for ZL or R for ZR.";
+
+/// The help for each of `BUTTON_CHOICES`.
+const BUTTON_CHOICE_HELP: [&str; 4] = [
+    "The plugin leaves the button alone.",
+    "Opens a map of the seed's checks: green ones are in logic, yellow ones need glitches, red ones need more items, grey ones are done. Hold the button for half a second to see the other world, and press it again to close the map. The game keeps running while it is open.",
+    "Pauses or starts the speedrun timer. Holding it for two seconds resets the timer.",
+    "Opens the bell's map of weather vanes, so Irene can fly you to one, without tapping the bell on the bottom screen. Works only once you have the bell, and only outdoors in Hyrule and Lorule. Being tested.",
+];
+
+/// The help for each of `TIMER_CHOICES` on the Speedrun Timer row.
+const TIMER_CHOICE_HELP: [&str; 2] = [
+    "No timer is shown.",
+    "Shows a timer in the top left corner of the top screen while a save file is played. It leaves out loading screens: time stops whenever the game stops showing new frames.",
+];
+
+/// The help for each of `TIMER_CHOICES` on the Load Every Time row.
+const ALWAYS_LOAD_CHOICE_HELP: [&str; 2] = [
+    "The plugin only runs when the game is started from this app's Start the Game.",
+    "Luma loads the plugin whenever the game starts, from the HOME Menu or ModMoon too, as long as Luma's plugin loader is on (Rosalina menu, L+Down+SELECT). It does nothing in games that are not this app's seeds or Archipelago patches. A plugin already in Luma's folder for the game is kept aside and put back when this is turned off.",
+];
 
 /// The seed page's last row, which starts the run.
 const START_RANDOMIZING: &str = "Start Randomizing";
@@ -1179,7 +1202,12 @@ impl Menu {
                 vec![row("App Update", update_value, &self.update.help, Target::Update), row("Switch Seeds With", Some(value.to_owned()), help, target)]
             }
             Page::Qol => {
-                let button_help = "What the button does in the game. On an Old 3DS, hold SELECT and press L for ZL or R for ZR. Logic Map opens a map of the seed's checks: green ones are in logic, red ones need more items, grey ones are done. Press again for the other world, then again to close it. The game keeps running while it is open. Timer pauses or starts the timer, and holding it for two seconds resets it.";
+                let button = |index: usize| {
+                    let choice = self.qol[index];
+                    format!("{QOL_BUTTON_HELP}\n{}: {}", BUTTON_CHOICES[choice], BUTTON_CHOICE_HELP[choice])
+                };
+                let timer = self.qol[0];
+                let always = self.qol[3];
                 vec![
                     row(
                         "Start the Game",
@@ -1189,16 +1217,16 @@ impl Menu {
                     ),
                     row(
                         "Speedrun Timer",
-                        Some(TIMER_CHOICES[self.qol[0]].to_owned()),
-                        "Shows a timer in the top left corner of the top screen. It leaves out loading screens: time stops whenever the game stops showing new frames.",
+                        Some(TIMER_CHOICES[timer].to_owned()),
+                        &format!("A timer for the time spent playing.\n{}: {}", TIMER_CHOICES[timer], TIMER_CHOICE_HELP[timer]),
                         Target::Qol(Qol::Timer),
                     ),
-                    row("ZL Button", Some(BUTTON_CHOICES[self.qol[1]].to_owned()), button_help, Target::Qol(Qol::Zl)),
-                    row("ZR Button", Some(BUTTON_CHOICES[self.qol[2]].to_owned()), button_help, Target::Qol(Qol::Zr)),
+                    row("ZL Button", Some(BUTTON_CHOICES[self.qol[1]].to_owned()), &button(1), Target::Qol(Qol::Zl)),
+                    row("ZR Button", Some(BUTTON_CHOICES[self.qol[2]].to_owned()), &button(2), Target::Qol(Qol::Zr)),
                     row(
                         "Load Every Time",
-                        Some(TIMER_CHOICES[self.qol[3]].to_owned()),
-                        "On: Luma loads the plugin whenever the game starts, from the HOME Menu or ModMoon too, as long as Luma's plugin loader is on (Rosalina menu, L+Down+SELECT). It does nothing in games that are not this app's seeds or Archipelago patches. A plugin already in Luma's folder for the game is kept aside and put back when this is turned off.",
+                        Some(TIMER_CHOICES[always].to_owned()),
+                        &format!("Whether the plugin needs this app to start the game.\n{}: {}", TIMER_CHOICES[always], ALWAYS_LOAD_CHOICE_HELP[always]),
                         Target::Qol(Qol::AlwaysLoad),
                     ),
                 ]
@@ -1866,7 +1894,7 @@ impl Menu {
                 (title, "Open source under GPL-2.0-or-later".to_owned(), lines, "Up/Down Scroll   B Back")
             }
         };
-        let highlight = (matches!(place.page, Page::Options(_) | Page::ApOptions(_)) && help.contains('\n')).then(|| body.len() - 1);
+        let highlight = (matches!(place.page, Page::Options(_) | Page::ApOptions(_) | Page::Qol) && help.contains('\n')).then(|| body.len() - 1);
 
         View {
             title,
@@ -2289,7 +2317,7 @@ mod tests {
         assert_eq!(menu.qol, [1, BUTTON_CHOICES.len() - 1, 0, 0]);
         assert!(menu.qol_changed);
         let shown: Vec<_> = menu.view().rows.iter().map(|row| row.value.clone().unwrap_or_default()).collect();
-        assert_eq!(shown, ["", "On", "Timer", "Nothing", "Off"]);
+        assert_eq!(shown, ["", "On", "Bell Warp", "Nothing", "Off"]);
     }
 
     #[test]
