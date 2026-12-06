@@ -188,12 +188,13 @@ impl Rules {
         }
     }
 
-    /// The option's description, plus what its current choice does.
+    /// The option's description, then on its own line what its current choice does. The menu
+    /// shows that line apart, so the setting and the choice are easy to tell apart.
     pub fn help(&self, option: &OptionDef) -> String {
         if let Kind::Choice(_) = option.kind {
             let stored = self.values.get(option.key).and_then(Value::as_str).unwrap_or("");
             if let Some(help) = choice_help(option.key, stored) {
-                return format!("{} {}: {}", option.help, self.value_text(option), help);
+                return format!("{}\n{}: {}", option.help, self.value_text(option), help);
             }
         }
         option.help.to_owned()

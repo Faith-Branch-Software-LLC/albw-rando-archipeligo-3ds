@@ -109,16 +109,6 @@ const BOX_BOTTOM: f32 = 228.0;
 /// The page name sits further in than the text below it.
 const TITLE_LEFT: f32 = 56.0;
 
-/// Writes a line to the run log the first time it comes up, so a per-frame check logs only once.
-fn note_once(line: &str) {
-    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let Ok(mut seen) = SEEN.lock() else { return };
-    if !seen.iter().any(|old| old == line) {
-        seen.push(line.to_owned());
-        crate::job::log(line);
-    }
-}
-
 /// `top_art`, if loaded, replaces the plain top screen.
 /// `preview`, if given, is a model and its turn in radians, drawn below the rows.
 pub fn draw(view: &View, icons: &Icons, top_art: Option<*mut c_void>, skin: &Skin, preview: Option<(&Preview, f32)>) {
@@ -151,6 +141,19 @@ pub fn draw(view: &View, icons: &Icons, top_art: Option<*mut c_void>, skin: &Ski
     );
 }
 
+/// The body's wrapped lines, each with its color. The highlighted paragraph, such as what a rule's
+/// chosen value does, is drawn in gold so it stands apart from the rule's own description.
+fn body_lines(view: &View, scale: f32, width: f32) -> Vec<(String, u32)> {
+    view.body
+        .iter()
+        .enumerate()
+        .flat_map(|(index, paragraph)| {
+            let color = if view.highlight == Some(index) { draw::GOLD } else { draw::WHITE };
+            draw::wrap(Font::Body, std::slice::from_ref(paragraph), scale, width).into_iter().map(move |line| (line, color))
+        })
+        .collect()
+}
+
 /// The art carries the app's name, so only the page title and text go in its box.
 fn draw_top_art(view: &View, art: *mut c_void, sizes: Sizes) {
     draw::image(art, 0.0, 0.0, 400.0);
@@ -158,14 +161,14 @@ fn draw_top_art(view: &View, art: *mut c_void, sizes: Sizes) {
     let body_top = BOX_TOP + draw::line_height(sizes.title) + 2.0;
     // Long text gets smaller, a step at a time, until it fits the box.
     let mut scale = sizes.text;
-    let mut lines = draw::wrap(Font::Body, &view.body, scale, BOX_RIGHT - BOX_LEFT);
+    let mut lines = body_lines(view, scale, BOX_RIGHT - BOX_LEFT);
     while scale > sizes.body_smallest() && lines.len() as f32 * draw::line_height(scale) > BOX_BOTTOM - body_top {
         scale -= 0.03;
-        lines = draw::wrap(Font::Body, &view.body, scale, BOX_RIGHT - BOX_LEFT);
+        lines = body_lines(view, scale, BOX_RIGHT - BOX_LEFT);
     }
     let step = draw::line_height(scale).min((BOX_BOTTOM - body_top) / lines.len().max(1) as f32);
-    for (index, line) in lines.iter().enumerate() {
-        draw::text(line, BOX_LEFT, body_top + index as f32 * step, scale, draw::WHITE, LEFT);
+    for (index, (line, color)) in lines.iter().enumerate() {
+        draw::text(line, BOX_LEFT, body_top + index as f32 * step, scale, *color, LEFT);
     }
     if let Some(fraction) = view.progress {
         progress_bar(BOX_LEFT, BOX_BOTTOM - 10.0, BOX_RIGHT - BOX_LEFT, fraction);
@@ -188,10 +191,10 @@ fn draw_top(view: &View, sizes: Sizes) {
     draw::text_in(Font::Title, &view.title, 200.0, 38.0, sizes.title, draw::WHITE, CENTER);
     draw::text(&view.subtitle, 200.0, 66.0, sizes.text, draw::MUTED, CENTER);
     draw::rect(24.0, 90.0, 352.0, 1.0, draw::DIM);
-    let lines = draw::wrap(Font::Body, &view.body, sizes.text, 352.0);
+    let lines = body_lines(view, sizes.text, 352.0);
     let step = draw::line_height(sizes.text);
-    for (index, line) in lines.iter().take(((240.0 - 98.0) / step) as usize).enumerate() {
-        draw::text(line, 24.0, 98.0 + index as f32 * step, sizes.text, draw::WHITE, LEFT);
+    for (index, (line, color)) in lines.iter().take(((240.0 - 98.0) / step) as usize).enumerate() {
+        draw::text(line, 24.0, 98.0 + index as f32 * step, sizes.text, *color, LEFT);
     }
     if let Some(fraction) = view.progress {
         progress_bar(24.0, 222.0, 352.0, fraction);
@@ -429,26 +432,21 @@ fn draw_bottom(view: &View, icons: &Icons, skin: &Skin, sizes: Sizes) {
     let label_room = |has_value: bool| if has_value { VALUE_LEFT - 4.0 - label_left } else { ROW_LEFT + ROW_WIDTH - 8.0 - label_left };
     let adjustable_room = 2.0 * (ROW_LEFT + ROW_WIDTH - 18.0 - VALUE_CENTER);
     let fixed_room = ROW_LEFT + ROW_WIDTH - 8.0 - VALUE_LEFT;
-    // One size for every row on the page, small enough for the longest label or value to fit.
+    // Each row shrinks only as far as its own label or value needs, so one long row leaves the
+    // others at full size.
     let fit = |text: &str, room: f32| {
         let width = draw::text_width(Font::Body, text, sizes.text);
         if width > room { sizes.text * room / width } else { sizes.text }
     };
-    let scale = view
-        .rows
-        .iter()
-        .map(|row| {
-            let label = fit(&row.label, label_room(row.value.is_some()));
-            let value = row.value.as_deref().map_or(sizes.text, |value| fit(value, if row.adjustable { adjustable_room } else { fixed_room }));
-            label.min(value)
-        })
-        .fold(sizes.text, f32::min);
-    if scale < sizes.text {
-        note_once(&format!("Rows on \"{}\" drawn at {scale:.3} instead of {:.3} to fit.", view.title, sizes.text));
-    }
-    let text_y = (ROW_HEIGHT - draw::line_height(scale)) / 2.0;
+    let row_scale = |row: &ui_core::menu::RowView| {
+        let label = fit(&row.label, label_room(row.value.is_some()));
+        let value = row.value.as_deref().map_or(sizes.text, |value| fit(value, if row.adjustable { adjustable_room } else { fixed_room }));
+        label.min(value)
+    };
     for (_, row) in in_draw_order(view) {
         let y = row.top;
+        let scale = row_scale(row);
+        let text_y = (ROW_HEIGHT - draw::line_height(scale)) / 2.0;
         plate(skin, Plate::Bar, row.focused, y, ROW_HEIGHT);
         if let Some((name, image)) = row.icon.and_then(|name| Some((name, icons.get(name)?))) {
             let turns = ui_core::icons::extra_turns(name);

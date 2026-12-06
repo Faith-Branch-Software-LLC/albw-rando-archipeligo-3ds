@@ -35,6 +35,7 @@ typedef struct
 {
     u16 rule, item, quest, flag, glitchRule;
     u8 flagCourse, map, x, y, course, stage, kind;
+    u8 key; // 1 when the check holds a dungeon key, which counts as the player's once in reach
     const char *name;
 } MapCheck;
 
@@ -64,4 +65,6 @@ MapCheck map_check(const MapData *map, u32 index);
 MapCrack map_crack(const MapData *map, u32 index);
 // `checked` holds 1 for each check the game marks as done. Fills `status` with a STATUS_ value
 // for each check.
+// A dungeon key whose check is in reach counts as owned, so checks behind keys lying in reach show
+// as in logic too.
 void map_evaluate(MapData *map, const u8 *checked, u8 *status);

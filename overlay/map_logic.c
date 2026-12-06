@@ -91,6 +91,7 @@ MapCheck map_check(const MapData *map, u32 index)
         .course = at[12],
         .stage = at[13],
         .kind = at[14],
+        .key = at[15],
         .name = map->names + word(at + 16),
         .glitchRule = half(at + 20),
     };
@@ -217,7 +218,7 @@ static void settle(MapData *map, const u8 *checked, bool glitched, u8 *found)
         {
             MapCheck check = map_check(map, i);
             bool hasFlag = check.flagCourse != FLAG_NONE;
-            if ((hasFlag && checked[i]) || (!hasFlag && found[i]))
+            if ((hasFlag && checked[i]) || (!hasFlag && found[i]) || (check.key && found[i]))
                 give(map, check.item);
             if (found[i])
                 give(map, check.quest);

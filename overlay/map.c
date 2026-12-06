@@ -406,6 +406,11 @@ static int zoom = 1, viewX, viewY;
 // While following, the map shows the player's world, and zoomed in, keeps their area in the
 // middle. Moving the view or switching worlds by hand stops it; zooming in starts it again.
 static bool follow = true;
+// The place whose checks are listed, if any (see drawSelection). Declared here for watchArea.
+static bool selected;
+static u8 selectedX, selectedY;
+// True when the list opened by itself as the player went into a dungeon.
+static bool autoListed;
 
 static int screenX(int x) { return MAP_LEFT + (x - viewX) * MAP_SIZE * zoom / 256; }
 static int screenY(int y) { return MAP_TOP + (y - viewY) * MAP_SIZE * zoom / 256; }
@@ -508,6 +513,30 @@ static bool followPlayer(void)
     return shownWorld != oldWorld || viewX != oldX || viewY != oldY;
 }
 
+// Going into a dungeon while the map follows the player lists its checks. Leaving it closes a list
+// that opened that way. Dungeon checks carry a tag such as "[EP] " and share one marker.
+static void listDungeon(u8 course)
+{
+    if (autoListed)
+    {
+        selected = false;
+        autoListed = false;
+    }
+    if (!follow || course <= 1)
+        return;
+    for (u32 i = 0; i < map.checkCount; i++)
+    {
+        MapCheck check = checkOf(i);
+        if (check.course != course || check.kind != KIND_ITEM || check.map > 1 || check.name[0] != '[' || check.name[3] != ']')
+            continue;
+        selected = true;
+        autoListed = true;
+        selectedX = check.x;
+        selectedY = check.y;
+        return;
+    }
+}
+
 // Notes the area the player is in after a stage change.
 static void watchArea(void)
 {
@@ -519,9 +548,12 @@ static void watchArea(void)
     u32 stage = *(vu32 *)(game + 0x1c);
     if (course == areaCourse && stage == areaStage)
         return;
+    bool newCourse = course != areaCourse;
     areaCourse = course;
     areaStage = stage;
     findArea(course, stage);
+    if (newCourse)
+        listDungeon(course);
     refreshedAt = 0;
 }
 
@@ -547,18 +579,41 @@ static void line(int x0, int y0, int x1, int y1, u32 rgb)
 #define RED 0xE04848
 #define GREY 0x5A5A5A
 
-// A marker's color: green if any of its checks are in logic, yellow if only glitches reach one,
-// red if checks are left that need more items, grey when all are done.
-static u32 statusColor(int in, int glitched, int out)
+// Fills a marker with one band for each status its checks have: green, then yellow, then red,
+// split along lines from its top-right corner to its bottom-left one. Done checks only show grey
+// when every check of the marker is done.
+static void markerFill(const Canvas *c, int x, int y, int radius, bool round, int in, int glitched, int out)
 {
-    return in ? GREEN : glitched ? YELLOW : out ? RED : GREY;
+    u32 colors[3];
+    int count = 0;
+    if (in)
+        colors[count++] = GREEN;
+    if (glitched)
+        colors[count++] = YELLOW;
+    if (out)
+        colors[count++] = RED;
+    if (count <= 1)
+    {
+        u32 color = count ? colors[0] : GREY;
+        if (round)
+            canvas_disc(c, x, y, radius, color);
+        else
+            canvas_fill(c, x - radius, y - radius, radius * 2 + 1, radius * 2 + 1, color);
+        return;
+    }
+    const int span = 4 * radius + 1;
+    for (int dy = -radius; dy <= radius; dy++)
+        for (int dx = -radius; dx <= radius; dx++)
+        {
+            if (round && dx * dx + dy * dy > radius * radius + radius)
+                continue;
+            canvas_fill(c, x + dx, y + dy, 1, 1, colors[(dx + dy + 2 * radius) * count / span]);
+        }
 }
 
 extern u32 overlayVersion;
 
-// The place the player tapped, whose checks are listed until they tap somewhere else.
-static bool selected;
-static u8 selectedX, selectedY;
+// The place the player tapped (declared above), whose checks are listed until they tap elsewhere.
 // The list of the selected place's checks, as last drawn, so a tap can pick a row. A picked check
 // moves to the next place tapped on the map.
 #define LIST_ROWS 18
@@ -718,19 +773,18 @@ static void compose(void)
                 }
             }
             int x = screenX(check.x), y = screenY(check.y);
-            u32 color = statusColor(in, glitched, out);
             // Zoomed in, markers grow so they are easier to tap.
             if (in + out + done + glitched > 1)
             {
                 if (zoom > 1)
                 {
                     canvas_disc(c, x, y, 7, 0x000000);
-                    canvas_disc(c, x, y, 5, color);
+                    markerFill(c, x, y, 5, true, in, glitched, out);
                 }
                 else
                 {
                     canvas_fill(c, x - 3, y - 3, 7, 7, 0x000000);
-                    canvas_fill(c, x - 2, y - 2, 5, 5, color);
+                    markerFill(c, x, y, 2, false, in, glitched, out);
                 }
                 if (in)
                 {
@@ -742,12 +796,12 @@ static void compose(void)
             else if (zoom > 1)
             {
                 canvas_disc(c, x, y, 5, 0x000000);
-                canvas_disc(c, x, y, 3, color);
+                markerFill(c, x, y, 3, true, in, glitched, out);
             }
             else
             {
                 canvas_fill(c, x - 2, y - 2, 4, 4, 0x000000);
-                canvas_fill(c, x - 1, y - 1, 3, 3, color);
+                markerFill(c, x, y, 1, false, in, glitched, out);
             }
         }
         // Cracks: a purple mark, and once used, a line to where it leads. They stay hidden until
@@ -915,6 +969,7 @@ void map_touch(int x, int y)
         saveMoved();
         picked = -1;
         selected = true;
+        autoListed = false;
         selectedX = mx;
         selectedY = my;
         compose();
@@ -924,7 +979,7 @@ void map_touch(int x, int y)
     // when zoomed in, and so is their reach.
     int reach = zoom > 1 ? 12 : 8;
     int best = reach * reach + 1;
-    bool found = false;
+    bool found = false, wasListing = selected;
     for (u32 i = 0; i < map.checkCount; i++)
     {
         MapCheck check = checkOf(i);
@@ -940,8 +995,10 @@ void map_touch(int x, int y)
         }
     }
     selected = found;
-    // Zoomed in, a tap away from the markers moves the view there.
-    if (!found && zoom > 1 && x >= MAP_LEFT && x < MAP_LEFT + MAP_SIZE && y >= MAP_TOP && y < MAP_TOP + MAP_SIZE)
+    autoListed = false;
+    // Zoomed in, a tap away from the markers moves the view there. With a list open, the tap only
+    // closes it, so the view keeps following the player.
+    if (!found && !wasListing && zoom > 1 && x >= MAP_LEFT && x < MAP_LEFT + MAP_SIZE && y >= MAP_TOP && y < MAP_TOP + MAP_SIZE)
     {
         follow = false;
         centerView(viewX + (x - MAP_LEFT) * 256 / (MAP_SIZE * zoom), viewY + (y - MAP_TOP) * 256 / (MAP_SIZE * zoom));
@@ -974,6 +1031,7 @@ void map_switch_world(void)
 {
     // A picked check stays picked, so it can move to the other world.
     selected = false;
+    autoListed = false;
     shownWorld = !shownWorld;
     follow = false;
     compose();

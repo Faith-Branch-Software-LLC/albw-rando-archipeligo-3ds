@@ -66,6 +66,14 @@ impl Items {
     }
 }
 
+/// Dungeon keys. The map counts one as the player's once its check is reachable, since they can
+/// walk there and take it, so checks behind keys that lie in reach show as in logic.
+fn is_dungeon_key(item: Randomizable) -> bool {
+    let Randomizable::Item(item) = item else { return false };
+    let name = format!("{item:?}");
+    name.contains("KeySmall") || name.contains("KeyBig") || name.contains("KeyRing") || name.ends_with("SanctuaryKey")
+}
+
 fn node_ref(node: NodeRef) -> u16 {
     match node {
         trace::TRUE => 0xFFFF,
@@ -132,8 +140,10 @@ fn reachable_with(seed_info: &SeedInfo, checked: &[bool], mode: LogicMode) -> st
         for (i, check) in checks.iter().enumerate() {
             let has_flag = flags.contains_key(check.get_name());
             let in_logic = reachable.contains(check.get_name());
-            if (has_flag && checked[i]) || (!has_flag && in_logic) {
-                if let Some(item) = check.get_location_info().and_then(|info| seed_info.layout.get(info.name, info.subregion)) {
+            let placed = check.get_location_info().and_then(|info| seed_info.layout.get(info.name, info.subregion));
+            let key_in_reach = in_logic && placed.is_some_and(is_dungeon_key);
+            if (has_flag && checked[i]) || (!has_flag && in_logic) || key_in_reach {
+                if let Some(item) = placed {
                     next.add_item(resolve(item));
                 }
             }
@@ -221,6 +231,7 @@ pub fn map_data(seed_info: &SeedInfo) -> Vec<u8> {
             let name = check.get_name();
             let placed = check.get_location_info().and_then(|info| seed_info.layout.get(info.name, info.subregion));
             let item = placed.map(resolve).map_or(NONE, |item| items.id(item));
+            let key = placed.is_some_and(is_dungeon_key);
             let quest = check.get_quest().map(resolve).map_or(NONE, |item| items.id(item));
             let (map, x, y, course, stage) = places.get(name).copied().unwrap_or((0xFF, 0, 0, 0xFF, 0));
             let (flag_course, flag) = flags.get(name).copied().map_or((0xFE, 0), |(course, flag)| (course, flag));
@@ -236,7 +247,7 @@ pub fn map_data(seed_info: &SeedInfo) -> Vec<u8> {
             let name_at = names.len() as u32;
             names.extend_from_slice(name.as_bytes());
             names.push(0);
-            checks.push((node_ref(rule), item, quest, flag_course, flag, map, x, y, course, stage, kind as u8, name_at, node_ref(glitch_rule)));
+            checks.push((node_ref(rule), item, quest, flag_course, flag, map, x, y, course, stage, kind as u8, u8::from(key), name_at, node_ref(glitch_rule)));
         }
         nodes.push((first_edge as u16, (edges.len() - first_edge) as u16, first_check as u16, (checks.len() - first_check) as u16));
     }
@@ -317,9 +328,10 @@ pub fn map_data(seed_info: &SeedInfo) -> Vec<u8> {
     for &(destination, rule, glitch_rule) in &edges {
         u16s(&mut out, &[destination, rule, glitch_rule]);
     }
-    for &(rule, item, quest, flag_course, flag, map, x, y, course, stage, kind, name_at, glitch_rule) in &checks {
+    for &(rule, item, quest, flag_course, flag, map, x, y, course, stage, kind, key, name_at, glitch_rule) in &checks {
         u16s(&mut out, &[rule, item, quest, flag]);
-        out.extend([flag_course, map, x, y, course, stage, kind, 0]);
+        // The byte after the kind was padding before, so older plugins read the file the same way.
+        out.extend([flag_course, map, x, y, course, stage, kind, key]);
         u32s(&mut out, &[name_at]);
         u16s(&mut out, &[glitch_rule]);
     }

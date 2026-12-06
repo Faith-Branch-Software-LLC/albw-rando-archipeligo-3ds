@@ -485,6 +485,8 @@ pub struct View {
     pub layout: Layout,
     /// How far a file has arrived, from 0 to 1, for a bar on the top screen.
     pub progress: Option<f32>,
+    /// A body paragraph to draw in the accent color: on rules pages, what the chosen value does.
+    pub highlight: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -583,13 +585,17 @@ const CREDITS: &[(&str, &str, &str)] = &[
     ("The Game", "Nintendo", "The Legend of Zelda: A Link Between Worlds. This app is not made or approved by Nintendo, and it ships no game data."),
 ];
 
-/// One paragraph of body text. The app wraps paragraphs to fit its font and box.
+/// Body text, one paragraph per line of `text`, with a blank line between them. The app wraps
+/// paragraphs to fit its font and box.
 fn paragraph(text: &str) -> Vec<String> {
-    if text.is_empty() {
-        Vec::new()
-    } else {
-        vec![text.to_owned()]
+    let mut lines = Vec::new();
+    for part in text.split('\n').filter(|part| !part.is_empty()) {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(part.to_owned());
     }
+    lines
 }
 
 /// Splits text into lines of at most `width` characters, at spaces.
@@ -1860,6 +1866,7 @@ impl Menu {
                 (title, "Open source under GPL-2.0-or-later".to_owned(), lines, "Up/Down Scroll   B Back")
             }
         };
+        let highlight = (matches!(place.page, Page::Options(_) | Page::ApOptions(_)) && help.contains('\n')).then(|| body.len() - 1);
 
         View {
             title,
@@ -1872,6 +1879,7 @@ impl Menu {
             content_height: layout.content_height(&heights),
             layout,
             progress: if place.page == Page::Sharing { self.share_progress } else { None },
+            highlight,
         }
     }
 }

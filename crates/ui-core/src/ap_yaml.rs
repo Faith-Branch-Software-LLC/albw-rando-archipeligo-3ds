@@ -152,7 +152,7 @@ impl ApOptions {
         match option.kind {
             ApKind::Choice(choices) if !choices[self.values[index] as usize].help.is_empty() => {
                 let choice = &choices[self.values[index] as usize];
-                format!("{} {}: {}", option.help, choice.label, choice.help)
+                format!("{}\n{}: {}", option.help, choice.label, choice.help)
             }
             _ => option.help.to_owned(),
         }
@@ -352,7 +352,7 @@ mod tests {
         assert!(file.contains("name: Link\n"));
         assert!(file.contains("game: A Link Between Worlds - 3DS\n"));
         assert!(file.contains("\nA Link Between Worlds - 3DS:\n"));
-        assert_eq!(options(&settings).len(), 38);
+        assert_eq!(options(&settings).len(), 37);
         for option in AP_OPTIONS {
             assert!(file.contains(&format!("  {}: ", option.key)), "{}", option.key);
         }
