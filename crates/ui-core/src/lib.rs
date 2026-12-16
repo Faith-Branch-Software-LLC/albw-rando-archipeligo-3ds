@@ -14,6 +14,7 @@ pub mod modmoon;
 pub mod picture;
 pub mod presets;
 pub mod rules;
+pub mod rename;
 pub mod sarc;
 
 /// How many seed numbers to try when one cannot produce a working game.

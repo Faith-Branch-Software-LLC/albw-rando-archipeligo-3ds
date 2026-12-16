@@ -170,6 +170,37 @@ pub fn list_mods(folder: &str) -> Vec<String> {
 
 /// Copies one mod's untouched files into the finished patch, and logs what happened. Returns
 /// false on any problem.
+/// Renames items in the message archives under `output` with the `names.txt` beside a model's
+/// romfs folder (made by the model editor). Returns how many archives changed.
+fn rename_items(model_romfs: &Path, output: &Path) -> Result<usize, String> {
+    let Some(text) = model_romfs.parent().and_then(|folder| fs::read_to_string(folder.join("names.txt")).ok()) else {
+        return Ok(0);
+    };
+    let renames = ui_core::rename::parse_names(&text);
+    let mut languages: Vec<&str> = renames.iter().map(|r| r.language.as_str()).collect();
+    languages.sort_unstable();
+    languages.dedup();
+    let mut changed = 0;
+    for language in languages {
+        let Ok(entries) = fs::read_dir(output.join(language)) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map_or(true, |ext| ext != "szs") {
+                continue;
+            }
+            let packed = fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let sarc = rom::files::yaz0::decompress(&packed).map_err(|err| format!("{}: {err}", path.display()))?;
+            drop(packed);
+            if let Some(renamed) = ui_core::rename::rename_sarc(&sarc, &renames, language) {
+                drop(sarc);
+                fs::write(&path, rom::files::yaz0::compress(&renamed)).map_err(|err| format!("{}: {err}", path.display()))?;
+                changed += 1;
+            }
+        }
+    }
+    Ok(changed)
+}
+
 fn finish_mod(name: &str, source: &Path, output: &Path) -> bool {
     let on_file = |done: u32, total: u32| on_progress(progress::job_phase::ADDING_MODS, done, total);
     let report = rom::mods::copy_missing(source, output, &on_file);
@@ -815,6 +846,18 @@ fn run(request: Request) -> Result<(), String> {
 
     let hash = seed_info.hash.text().to_owned();
     let output = Path::new(BUILD_DIR).join(format!("{TITLE_ID:016X}")).join("romfs");
+    // A model may rename items (its names.txt). Its own message archives are renamed already;
+    // the randomizer's text in the archives it wrote still has the usual names, so those are
+    // renamed here, before the model's files fill in what the randomizer did not write.
+    for (line, name, folder) in &selected {
+        if line.starts_with("Model:") {
+            match rename_items(folder, &output) {
+                Ok(0) => {}
+                Ok(count) => log(&format!("Mod {name}: renamed items in {count} message archives")),
+                Err(err) => log(&format!("Mod {name}: item names not changed: {err}")),
+            }
+        }
+    }
     let mut mods_ok = true;
     for (_, name, folder) in &selected {
         mods_ok &= finish_mod(name, folder, &output);

@@ -1,0 +1,14 @@
+[package]
+name = "dev-seed"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Writes a test seed with every sword and mail in Ravio's shop for free, and Merge from the start"
+
+[dependencies]
+modinfo = { path = "../../vendor/z17-randomizer/modinfo" }
+randomizer = { path = "../../vendor/z17-randomizer/randomizer" }
+rom = { path = "../../vendor/z17-randomizer/rom" }
+serde_json = "1"
+ui-core = { path = "../ui-core" }
+log = "0.4"

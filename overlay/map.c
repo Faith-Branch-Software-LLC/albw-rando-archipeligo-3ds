@@ -620,6 +620,15 @@ bool game_open_warp_map(void)
     // The bell works only outdoors in Hyrule and Lorule (courses 0 and 1).
     if (!bell || !event || course > 1)
         return false;
+    // Bytes +0xbc..+0xbf of the real context are flags (0 or 1). A test log (2026-12-15) read
+    // 166ac1bc there, so this object is not the context yet: write nothing rather than damage
+    // whatever it is.
+    for (int i = 0; i < 4; i++)
+        if (((flags >> (8 * i)) & 0xff) > 1)
+        {
+            overlay_log("bell: not the warp context (bytes bc-bf %08lx); nothing written", flags);
+            return false;
+        }
     *(vu8 *)(context + CONTEXT_OPEN_WARP_MAP) = 1;
     return true;
 }

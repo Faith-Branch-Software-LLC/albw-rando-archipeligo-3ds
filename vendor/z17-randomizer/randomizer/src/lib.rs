@@ -270,6 +270,30 @@ impl Layout {
     {
         self.set(LocationInfo::new(location, subregion), item.into());
     }
+
+    /// Moves `item` to `location`, and the item that was there to where `item` was, so the seed keeps
+    /// the same items. Ignores logic: for test seeds only. False if `item` is not placed anywhere.
+    pub fn swap_into<T>(&mut self, item: T, location: &'static str, subregion: &'static Subregion) -> bool
+    where
+        T: Into<Randomizable>,
+    {
+        let item = item.into();
+        let Some((region_name, loc_name)) = self.find_single(item) else { return false };
+        let displaced = self.get(location, subregion);
+        for category in [&mut self.hyrule, &mut self.lorule, &mut self.dungeons] {
+            if let Some(region) = category.get_mut(region_name) {
+                if region.contains_key(loc_name) {
+                    match displaced {
+                        Some(other) => region.insert(loc_name, other),
+                        None => region.shift_remove(loc_name),
+                    };
+                    break;
+                }
+            }
+        }
+        self.set_item(location, subregion, item);
+        true
+    }
 }
 
 pub type Category = DashMap<&'static str, DashMap<&'static str, Randomizable>>;
