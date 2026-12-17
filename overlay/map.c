@@ -586,18 +586,25 @@ static void listDungeon(u8 course, u32 stage)
 // ---------------------------------------------------------------------------------------------
 // The bell's warp map (USA code addresses).
 //
-// Ringing the bell plays an animation whose "open map" event (message 0xA3 in the player's
-// handler at 0x38B670) sets a byte in the player's context object; the context's update
-// (0x290EB4) then starts Irene's warp event ("WarpEvent_Maple", states Wait, UI, SwingBell, Warp,
-// TakeOff, End, Miss), which shows the map. Setting the same byte opens the map without the
-// animation. The game's own check that no other event is running still applies.
+// Ringing the bell plays an animation whose "open map" event (message 0xA3 in the handler at
+// 0x38B670, which reaches the context through its own +0x2c) sets a byte in the player's warp
+// context; the context's update (0x290EB4) then starts Irene's warp event ("WarpEvent_Maple",
+// states Wait, UI, SwingBell, Warp, TakeOff, End, Miss), which shows the map. Setting the same
+// byte opens the map without the animation. The game's own check that no other event is running
+// still applies.
+//
+// Finding the context: [0x70fb60] is a player record whose +0x10 is the player actor and +0x14
+// the warp context, which is also the actor's +0x614. Found in Azahar on 2026-12-16 with the GDB
+// stub: writing 1 to context+0xbe opened the warp map, and B closed it normally. (+0x2c, used
+// before, is a different object.)
 
 #define PLAYER_LOCATION 0x70fb60
-#define PLAYER_CONTEXT 0x2c       // the player's context object
+#define PLAYER_ACTOR 0x10         // the player actor (its item levels: slot n at +0x434 + 4n)
+#define PLAYER_CONTEXT 0x14       // the player's warp context
+#define ACTOR_CONTEXT 0x614       // the same context, from the actor
 #define CONTEXT_WARP_EVENT 0x74   // Irene's warp event actor
 #define CONTEXT_OPEN_WARP_MAP 0xbe // the byte the "open map" event sets
-#define PLAYER_ITEMS 0x10         // the player's item levels: slot n at +0x434 + 4n
-#define BELL_LEVEL 0x470          // slot 15
+#define BELL_LEVEL 0x470          // item slot 15
 
 bool game_open_warp_map(void)
 {
@@ -605,24 +612,31 @@ bool game_open_warp_map(void)
     u32 game = readWord(GAME_LOCATION);
     if (!player || !readable(game + 0x18, 4))
         return false;
-    u32 items = readWord(player + PLAYER_ITEMS);
+    u32 actor = readWord(player + PLAYER_ACTOR);
     u32 context = readWord(player + PLAYER_CONTEXT);
     u8 course = *(vu8 *)(game + 0x18);
-    if (!items || !readable(items + BELL_LEVEL, 4) || !context || !readable(context + 0xbc, 4))
+    if (!actor || !readable(actor + ACTOR_CONTEXT, 4) || !readable(actor + BELL_LEVEL, 4) || !context ||
+        !readable(context + 0xbc, 4))
     {
-        overlay_log("bell: player data missing (items %08lx, context %08lx)", items, context);
+        overlay_log("bell: player data missing (actor %08lx, context %08lx)", actor, context);
         return false;
     }
-    u32 bell = *(vu32 *)(items + BELL_LEVEL);
+    u32 bell = *(vu32 *)(actor + BELL_LEVEL);
     u32 event = readWord(context + CONTEXT_WARP_EVENT);
     u32 flags = *(vu32 *)(context + 0xbc);
-    overlay_log("bell: course %u, bell level %lu, warp event %08lx, flags bc-bf %08lx", course, bell, event, flags);
+    u32 same = readWord(actor + ACTOR_CONTEXT);
+    overlay_log("bell: course %u, bell level %lu, context %08lx (actor's %08lx), warp event %08lx, flags bc-bf %08lx",
+                course, bell, context, same, event, flags);
     // The bell works only outdoors in Hyrule and Lorule (courses 0 and 1).
     if (!bell || !event || course > 1)
         return false;
-    // Bytes +0xbc..+0xbf of the real context are flags (0 or 1). A test log (2026-12-15) read
-    // 166ac1bc there, so this object is not the context yet: write nothing rather than damage
-    // whatever it is.
+    // Two routes to the context must agree, and bytes +0xbc..+0xbf of the real context are flags
+    // (0 or 1): otherwise write nothing rather than damage whatever the object is.
+    if (same != context)
+    {
+        overlay_log("bell: the two routes to the warp context differ; nothing written");
+        return false;
+    }
     for (int i = 0; i < 4; i++)
         if (((flags >> (8 * i)) & 0xff) > 1)
         {
